@@ -1,0 +1,291 @@
+# Builds app/ into a signed APK on GitHub's macOS arm64 runner, the way
+# .github/workflows/apk.yml builds it: with every part, the ones that need Xcode included.
+#
+# The Linux workflow (.github/workflows/build-apk.yml) cannot build those: the GPU stack
+# (reims-vgpu's library, the Metal bundle, Turnip and its loader), the camera provider, the
+# speaker's driver, the IPA installer and the DNS bridge all come out of xcrun --sdk iphoneos.
+# They are most of the app's megabytes, which is why a Linux APK is about 6.6 MB and the whole
+# one about 21 MB.
+#
+# Signing is the Linux workflow's, with the same secrets and the same cache entry, so the two
+# builds of one commit carry one key and either installs over the other:
+#   - the repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD
+#     sign it when all four are set; or
+#   - a throwaway key made for this repository signs it, kept in this repository's Actions
+#     cache, so every run reuses it. Set the four secrets for a key you keep.
+# No keystore, password or secret is in this file.
+name: APK (macOS, signed)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [voiceover-first-launch]
+
+concurrency:
+  group: apk-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM: android-36
+  BUILD_TOOLS: 36.0.0
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    # GitHub's own macOS 27 arm64 image: Xcode 27.2 with the iOS 27 SDK, which the guest
+    # components are built for (miphoneos-version-min=27.0), the Android SDK with platform 36,
+    # build tools 36.0.0 and NDK 29.0.14206865, a JDK, Go and Rust.
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # The library takes the metallibs committed in reims-vgpu's working copy, as a Linux host
+      # does, not ones this runner's Xcode compiles, so a kept target directory stays fresh
+      # (gpu/README.md).
+      RVG_COMMITTED_METALLIBS: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the tags and the whole history: the app's version is git's (scripts/build-apk.sh)
+
+      # scripts/build-apk.sh names the app after the last v* tag and numbers it by the commits:
+      # this fork carries no tags of its own (the project's are on tiann/iDroid), so without
+      # them every build is version 0.0-unknown. A fork with its own tags keeps them.
+      - name: Version tags
+        run: |
+          set -e
+          if [ -z "$(git tag -l 'v[0-9]*')" ]; then
+            git fetch --tags https://github.com/tiann/iDroid.git || \
+              echo "::warning::no tags from the upstream repository: the version will be 0.0-unknown"
+          fi
+          git describe --tags --match 'v[0-9]*' --always || \
+            echo "::warning::still no v* tag: the version will be 0.0-unknown"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'   # javac --release 8, keytool, and the JVM apksigner runs on
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Toolchains
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:?the macOS image sets it}"
+          test -f "$SDK/platforms/$PLATFORM/android.jar"
+          test -x "$SDK/build-tools/$BUILD_TOOLS/apksigner"
+          test -d "$SDK/ndk/$NDK_VERSION"
+          # The build scripts take NDK 29 from ANDROID_NDK; the image's own variables name
+          # another NDK as the default, so name this one.
+          echo "ANDROID_NDK=$SDK/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "== Xcode's iOS SDK"
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcodebuild -version
+          echo "== what the build runs"
+          command -v rustup cargo cmake go java keytool
+          command -v ninja || brew install ninja
+
+      # Kept between runs so the throwaway key, when it is the one signing, is the same key
+      # every time: a build signed with a different key cannot install over the last one. The
+      # Linux workflow keeps the same entry, so both workflows sign with one key.
+      - name: Throwaway signing key (only used when no keystore secrets are set)
+        uses: actions/cache@v6
+        with:
+          path: build/debug.keystore
+          key: apk-debug-keystore-v1
+
+      # reims-vgpu's build (Rust) is most of the time: its dependencies, its target directory and
+      # the two working copies themselves are kept between runs, per pinned sources (gpu/sources.lock)
+      # and patches.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
+          restore-keys: gpu2-
+
+      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
+      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
+      # its notices changed.
+      - uses: actions/cache@v6
+        id: driver
+        with:
+          path: build/gpu/driver
+          key: driver-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/build-apk-macos.yml') }}
+
+      # The Metal bundle is built from the same sources and this tree's gpu/bundle alone, with
+      # the Xcode this file names: kept whole, and not built where nothing of that changed.
+      - uses: actions/cache@v6
+        id: bundle
+        with:
+          path: |
+            build/gpu/bundle/reims-graphics.bundle
+            build/gpu/bundle-watch/reims-graphics.bundle
+            build/gpu/bundle-mac/reims-graphics.bundle
+          key: bundle-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/build-apk-macos.yml') }}
+
+      - name: GPU sources
+        run: |
+          # A kept working copy from another pin or other patches gets the patches applied anew
+          # in place; one that cannot be is cloned anew beside the target directory, which keeps
+          # the dependencies' builds (gpu/README.md).
+          IDX=work/src/reims-vgpu/.git/index
+          WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
+          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh; then
+            if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
+              touch -r "$RUNNER_TEMP/index-time" $IDX
+            fi
+          else
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              git -C $d status --short | head -20
+              git -C $d log --oneline -30 | cat || true
+            done
+            find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            scripts/gpu-sources.sh
+          fi
+          cd work/src/reims-vgpu
+          rustup toolchain install   # the one its rust-toolchain.toml names
+          rustup target add aarch64-linux-android
+
+      - name: ikernel
+        run: scripts/build.sh
+
+      - name: Camera provider, speaker driver, IPA installer and DNS bridge (iOS)
+        run: |
+          scripts/build-camera.sh
+          scripts/build-audio.sh
+          scripts/build-installer.sh
+          scripts/build-dns.sh
+
+      - name: GPU library, Metal bundle, host
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
+        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
+
+      - name: Turnip and libadrenotools (gpu-host --driver)
+        if: steps.driver.outputs.cache-hit != 'true'
+        run: |
+          brew install meson bison flex glslang
+          python3 -m pip install --user --break-system-packages mako packaging pyyaml
+          PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
+
+      - name: The app
+        run: |
+          set -o pipefail
+          scripts/build-apk.sh | tee build/apk.log
+          # On a Mac every part builds: a line saying one is missing fails the run, as
+          # .github/workflows/apk.yml does. That is the whole difference from the Linux build.
+          if grep '^build-apk.sh: no' build/apk.log; then
+            echo "::error::a part is missing from the APK"
+            exit 1
+          fi
+
+      # build-apk.sh signs with build/debug.keystore to leave a usable idroid.apk; this signs
+      # the zipaligned package it left (build/apk/aligned.apk) again with whichever key it is,
+      # so the artifact has exactly one signer. Same as the Linux workflow.
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          NAME="iDroid-$(git rev-parse --short HEAD)-macos"
+          mkdir -p out
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            for v in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+              if [ -z "${!v:-}" ]; then
+                echo "::error::KEYSTORE_BASE64 is set but $v is not: set all four secrets, or none of them."
+                exit 1
+              fi
+            done
+            mkdir -p build/signing
+            KS=build/signing/key.keystore
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "out/$NAME.apk" build/apk/aligned.apk
+            SIGNER="your own key (secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)"
+          else
+            KS=build/debug.keystore
+            test -f "$KS" || { echo "::error::no $KS to sign with"; exit 1; }
+            "$BT/apksigner" sign --ks "$KS" --ks-key-alias debug \
+              --ks-pass pass:android --key-pass pass:android \
+              --out "out/$NAME.apk" build/apk/aligned.apk
+            SIGNER="a throwaway key generated for this repository (no keystore secrets set)"
+            echo "::warning::no KEYSTORE_BASE64 secret: this APK is signed with a throwaway key, not yours"
+          fi
+
+          "$BT/apksigner" verify --verbose --print-certs "out/$NAME.apk" | tee "out/$NAME.apk.verify.txt"
+          FP=$("$BT/apksigner" verify --print-certs "out/$NAME.apk" \
+               | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          test -n "$FP"
+          BADGING=$("$BT/aapt2" dump badging "out/$NAME.apk" | head -1)
+          SIZE=$(stat -f %z "out/$NAME.apk")
+          SHA=$(shasum -a 256 "out/$NAME.apk" | cut -d' ' -f1)
+          {
+            echo "## $NAME.apk"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Signed with | $SIGNER |"
+            echo "| Certificate SHA-256 | \`$FP\` |"
+            echo "| Package | \`$BADGING\` |"
+            echo "| Size | $SIZE bytes |"
+            echo "| SHA-256 | \`$SHA\` |"
+            echo
+            echo "Install it with \`adb install -r $NAME.apk\`. A build signed with a different key"
+            echo "cannot install over this one: it has to be uninstalled first, and its data goes with it."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      # What was signed, in the log as well as the summary, so the artifact can be checked
+      # without downloading it: the schemes apksigner verified, the certificate, and every part
+      # the package carries with its size.
+      - name: Verify the APK
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          APK="out/$NAME.apk"
+          echo "== the signature schemes and the certificate"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          echo "== the parts, with their sizes"
+          unzip -l "$APK"
+          echo "== the packed bytes by top-level directory"
+          python3 - "$APK" <<'PY'
+          import collections, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          raw = collections.Counter(); packed = collections.Counter(); n = collections.Counter()
+          for i in z.infolist():
+              if i.filename.endswith('/'):
+                  continue
+              top = i.filename.split('/')[0] if '/' in i.filename else '(root)'
+              raw[top] += i.file_size; packed[top] += i.compress_size; n[top] += 1
+          print(f"{'directory':18}{'files':>6}{'uncompressed':>15}{'packed':>13}")
+          for k in sorted(raw, key=lambda k: -packed[k]):
+              print(f"{k:18}{n[k]:6}{raw[k]:15,}{packed[k]:13,}")
+          PY
+          echo "== the file"
+          shasum -a 256 "$APK"
+          stat -f '%z bytes' "$APK"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-signed
+          path: out/
+          retention-days: 30
+          if-no-files-found: error
