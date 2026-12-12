@@ -1,0 +1,182 @@
+# Builds app/ into a signed APK on a Linux runner and keeps it as this run's artifact, so it
+# can be sideloaded onto a device (adb install, or copy it over and open it).
+#
+# scripts/build-apk.sh builds the app with the SDK's own build tools (no Gradle), and needs the
+# Android SDK (platform 36, build tools) and NDK 29; ikernel comes from scripts/build.sh (CMake
+# and that NDK) and tools/fwprep from Go. A GitHub runner has none of them, so the first steps
+# install them.
+#
+# Which key signed the artifact: the run's summary says it, and so does the job's "Signed APK"
+# step. Either
+#   - the repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD
+#     sign it, with apksigner: your own key, and every later build signed with the same keystore
+#     installs over it as an update; or
+#   - with none of them set, a throwaway key made for this repository signs it, kept in this
+#     repository's Actions cache so later runs reuse it. That one installs too, but it is not a
+#     key anyone keeps: set the four secrets for anything you intend to update in place.
+# No keystore, password or secret is in this file: the keystore arrives base64 in a secret, and
+# neither key is ever committed.
+#
+# What this runner cannot build, because it all needs Xcode (xcrun --sdk iphoneos) or a Mac:
+# the GPU stack (Turnip, libadrenotools, the Metal bundle), the camera provider, the speaker's
+# driver, the IPA installer and the DNS bridge. scripts/build-apk.sh says so and packs the APK
+# without them: this build draws on the CPU, with no guest camera, no sound device and no IPA
+# installs. The macOS workflow (.github/workflows/apk.yml) builds the whole thing.
+name: APK (Linux, signed)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [voiceover-first-launch]
+
+concurrency:
+  group: apk-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM: android-36
+  BUILD_TOOLS: 36.0.0
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the tags and the whole history: the app's version is git's (scripts/build-apk.sh)
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'   # aapt2, d8, apksigner and javac --release 8
+
+      - name: Android SDK, build tools, NDK
+        run: |
+          set -euo pipefail
+          SDK="$HOME/android-sdk"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$SDK/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          # "yes" ends early once sdkmanager has its answers, which is the pipeline's status.
+          ( yes | "$SM" --licenses > /dev/null 2>&1 ) || true
+          "$SM" --install "platforms;$PLATFORM" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          # The three things the build takes from the SDK, each present before it starts.
+          test -f "$SDK/platforms/$PLATFORM/android.jar"
+          test -x "$SDK/build-tools/$BUILD_TOOLS/apksigner"
+          test -f "$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+          ls "$SDK/build-tools" "$SDK/platforms" "$SDK/ndk"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: CMake and Ninja
+        run: |
+          set -e
+          command -v cmake
+          command -v ninja || { sudo apt-get update -qq && sudo apt-get install -y ninja-build; }
+
+      # Kept between runs so the throwaway key, when it is the one signing, is the same key
+      # every time: a build signed with a different key cannot install over the last one.
+      # Nothing but a key generated for this repository's own builds is in it.
+      - name: Throwaway signing key (only used when no keystore secrets are set)
+        uses: actions/cache@v6
+        with:
+          path: build/debug.keystore
+          key: apk-debug-keystore-v1
+
+      - name: ikernel
+        run: scripts/build.sh
+
+      - name: The app
+        run: |
+          set -o pipefail
+          scripts/build-apk.sh | tee build/apk.log
+          # What scripts/build-apk.sh warns about here (no GPU, no camera, no sound, no IPA
+          # installer, no DNS bridge) is what a Linux runner cannot build; what it needs to be
+          # an app at all it must have.
+          for f in classes.dex lib/arm64-v8a/libikernel.so \
+                   lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so; do
+            unzip -l build/apk/idroid.apk | grep -q " $f\$" || { echo "::error::the APK has no $f"; exit 1; }
+          done
+          unzip -l build/apk/idroid.apk | grep -q ' lib/arm64-v8a/libfwprep.so$' \
+            || echo "::warning::no libfwprep.so: the app cannot prepare a downloaded firmware"
+
+      # build-apk.sh signs with build/debug.keystore to leave a usable idroid.apk; this signs
+      # the zipaligned package it left (build/apk/aligned.apk) again with whichever key it is,
+      # so the artifact has exactly one signer.
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          NAME="iDroid-$(git rev-parse --short HEAD)"
+          mkdir -p out
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            for v in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+              if [ -z "${!v:-}" ]; then
+                echo "::error::KEYSTORE_BASE64 is set but $v is not: set all four secrets, or none of them."
+                exit 1
+              fi
+            done
+            mkdir -p build/signing
+            KS=build/signing/key.keystore
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "out/$NAME.apk" build/apk/aligned.apk
+            SIGNER="your own key (secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)"
+          else
+            KS=build/debug.keystore
+            test -f "$KS" || { echo "::error::no $KS to sign with"; exit 1; }
+            "$BT/apksigner" sign --ks "$KS" --ks-key-alias debug \
+              --ks-pass pass:android --key-pass pass:android \
+              --out "out/$NAME.apk" build/apk/aligned.apk
+            SIGNER="a throwaway key generated for this repository (no keystore secrets set)"
+            echo "::warning::no KEYSTORE_BASE64 secret: this APK is signed with a throwaway key, not yours"
+          fi
+
+          "$BT/apksigner" verify --verbose --print-certs "out/$NAME.apk" | tee "out/$NAME.apk.verify.txt"
+          FP=$("$BT/apksigner" verify --print-certs "out/$NAME.apk" \
+               | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          test -n "$FP"
+          BADGING=$("$BT/aapt2" dump badging "out/$NAME.apk" | head -1)
+          SIZE=$(stat -c %s "out/$NAME.apk")
+          SHA=$(sha256sum "out/$NAME.apk" | cut -d' ' -f1)
+          {
+            echo "## $NAME.apk"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Signed with | $SIGNER |"
+            echo "| Certificate SHA-256 | \`$FP\` |"
+            echo "| Package | \`$BADGING\` |"
+            echo "| Size | $SIZE bytes |"
+            echo "| SHA-256 | \`$SHA\` |"
+            echo
+            echo "Install it with \`adb install -r $NAME.apk\`. A build signed with a different key"
+            echo "cannot install over this one: it has to be uninstalled first, and its data goes with it."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-signed
+          path: out/
+          retention-days: 30
+          if-no-files-found: error
