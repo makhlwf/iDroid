@@ -50,7 +50,20 @@ jobs:
         with:
           fetch-depth: 0   # the tags and the whole history: the app's version is git's (scripts/build-apk.sh)
 
-      - uses: actions/setup-java@v4
+      # scripts/build-apk.sh names the app after the last v* tag and numbers it by the commits:
+      # this fork carries no tags of its own (the project's are on tiann/iDroid), so without
+      # them every build is version 0.0-unknown. A fork with its own tags keeps them.
+      - name: Version tags
+        run: |
+          set -e
+          if [ -z "$(git tag -l 'v[0-9]*')" ]; then
+            git fetch --tags https://github.com/tiann/iDroid.git || \
+              echo "::warning::no tags from the upstream repository: the version will be 0.0-unknown"
+          fi
+          git describe --tags --match 'v[0-9]*' --always || \
+            echo "::warning::still no v* tag: the version will be 0.0-unknown"
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'   # aapt2, d8, apksigner and javac --release 8
@@ -173,6 +186,22 @@ jobs:
             echo "cannot install over this one: it has to be uninstalled first, and its data goes with it."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      # What was signed, in the log as well as the summary: the schemes apksigner verified, the
+      # certificate, and the parts the app needs to run, so the artifact can be checked without
+      # downloading it.
+      - name: Verify the APK
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          APK="out/$NAME.apk"
+          echo "== the signature schemes and the certificate"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          echo "== what the package carries"
+          unzip -l "$APK" | grep -E 'classes\.dex|AndroidManifest\.xml|lib/arm64-v8a/(libikernel|libidroidpanel|libidroidrelay|libfwprep)\.so'
+          echo "== the file"
+          sha256sum "$APK"
+          stat -c '%s bytes' "$APK"
 
       - uses: actions/upload-artifact@v7
         with:
