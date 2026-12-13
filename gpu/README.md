@@ -1,5 +1,9 @@
 # Hardware rendering
 
+The app uses CPU rendering on Android 10. The GPU host needs Android 11 or later.
+On Android 11 the display link assigns each live buffer an ID until the reader removes it.
+On Android 12 and later it uses the platform buffer IDs.
+
 iOS draws with Metal. Here Metal's commands are carried out by the Android device's GPU
 through Vulkan, with [reims-vgpu](https://github.com/steelbrain/reims-vgpu) (a
 paravirtual Metal device made for macOS guests) doing both ends of it:
@@ -273,7 +277,7 @@ down from ~73,662) relies on four fixes in `gpu/patches/metal2vulkan`: clearing
 (and skipping per-draw in-pass barriers beyond the load-to-first-read barrier when it is
 active), emitting an explicit load-to-first-read `BY_REGION` barrier, and using a
 two-subpass own-inputs `VkRenderPass` on Qualcomm proprietary drivers for single-sample
-passes with ≥ 2 colour attachments to avoid an Adreno 840 FlexRender direct-mode vs. GMEM
+passes with ≥ 1 colour attachment to avoid an Adreno FlexRender direct-mode vs. GMEM
 split bug (which also affects `VK_KHR_dynamic_rendering_local_read`).
 
 For ARM Mali drivers that report `VK_EXT_robustness2::nullDescriptor` (tested on
