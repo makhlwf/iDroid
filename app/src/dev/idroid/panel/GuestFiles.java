@@ -19,7 +19,8 @@ import java.util.Arrays;
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
  * from a computer, the installer and DNS daemons, and the optional camera provider.
- * The app also installs the managed preference for an 8-bit framebuffer.
+ * The app also installs the managed preference for an 8-bit framebuffer, and the reader's
+ * preference that turns VoiceOver on for a Data volume that has not booted yet.
  */
 final class GuestFiles {
     private static final String TAG = "iDroid";
@@ -47,6 +48,7 @@ final class GuestFiles {
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         shallowFramebuffer(root);
+        voiceOver(root);
         timeZone(root, device);
         registry(c, root);
         camera(c, root);
@@ -168,15 +170,45 @@ final class GuestFiles {
             String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                     + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                     + "<plist version=\"1.0\">\n<dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict>\n</plist>\n";
-            File fresh = new File(f.getPath() + ".new");
-            try (OutputStream out = new FileOutputStream(fresh)) {
-                out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            fresh.setReadable(true, false);
-            if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+            putPlist(f, plist);
         } catch (IOException e) {
             Log.w(TAG, "cannot set the framebuffer's depth", e);
         }
+    }
+
+    /**
+     * VoiceOver on at first launch: the reader's own preference, in the domain and with the keys
+     * idroid-installd.m's switch writes (com.apple.Accessibility), which is what the accessibility
+     * server reads when the user's session comes up. `fwprep data` writes it into a Data volume it
+     * makes, and this into one made before. A file there with the key is left as it is, so a user
+     * who turns VoiceOver off keeps it off.
+     */
+    private static void voiceOver(File root) {
+        File f = new File(root, "private/var/mobile/Library/Preferences/com.apple.Accessibility.plist");
+        String key = "VoiceOverTouchEnabled";
+        try {
+            if (f.exists() && new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key)) return;
+            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\">\n<dict>\n"
+                    + "\t<key>" + key + "</key>\n\t<true/>\n"
+                    + "\t<key>VoiceOverTouchUIEnabled</key>\n\t<true/>\n"
+                    + "</dict>\n</plist>\n";
+            putPlist(f, plist);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot turn VoiceOver on", e);
+        }
+    }
+
+    /** The plist `body` at `f`: written beside it and renamed over, as copy puts its files. */
+    private static void putPlist(File f, String body) throws IOException {
+        if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
+        File fresh = new File(f.getPath() + ".new");
+        try (OutputStream out = new FileOutputStream(fresh)) {
+            out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        fresh.setReadable(true, false);
+        if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
     }
 
     /**

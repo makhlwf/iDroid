@@ -73,6 +73,16 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		"HSA2UpgradeMiniBuddy3Ran": true, "PaymentMiniBuddy4Ran": true, "Language": "en-US", "Locale": "en_US"}); err != nil {
 		return err
 	}
+	// VoiceOver on at first launch. The reader is the one accessibility feature whose state a
+	// phone keeps across a reboot: the accessibility server starts it from this preference when
+	// the user's session comes up. Written as the user's own preference, in the domain and with
+	// the keys the installer's switch writes (idroid-installd.m, runAction 'E'), not as a managed
+	// one: a managed preference holds the switch where it is, and the user could not turn the
+	// reader off. Only where the Data volume has no such file, so that a user who turns VoiceOver
+	// off keeps it off at the next boot.
+	if err := firstLaunchVoiceOver(v); err != nil {
+		return err
+	}
 	// A watch's setup is pairing with a phone, which there is none of here. ForceNoBuddy in
 	// com.apple.nanobuddy is the firmware's own switch for it ("PSSetupAssistantNeedsToRun
 	// is NO due to ForceNoBuddy", and the same for NanoRegistry's wish to pair and for the
@@ -120,6 +130,20 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		return err
 	}
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root))
+}
+
+// firstLaunchVoiceOver turns the reader on for a Data volume that has never booted, and leaves
+// a volume that has as it is. The keys are the AXS preferences the accessibility server reads:
+// VoiceOverTouchEnabled is the feature, VoiceOverTouchUIEnabled its interface, and Settings'
+// Accessibility pane writes both (as does idroid-installd.m's switch for AssistiveTouch).
+func firstLaunchVoiceOver(v string) error {
+	path := filepath.Join(v, "mobile/Library/Preferences/com.apple.Accessibility.plist")
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return writePlist(path, map[string]any{"VoiceOverTouchEnabled": true, "VoiceOverTouchUIEnabled": true})
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard

@@ -430,3 +430,37 @@ func TestStageSystemAppsRecovery(t *testing.T) {
 		t.Fatalf("stale LaunchServices cache must be cleared after partial migration")
 	}
 }
+
+func TestFirstLaunchVoiceOver(t *testing.T) {
+	v := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(v, "mobile/Library/Preferences"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(v, "mobile/Library/Preferences/com.apple.Accessibility.plist")
+	if err := firstLaunchVoiceOver(v); err != nil {
+		t.Fatalf("firstLaunchVoiceOver: %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the preference: %v", err)
+	}
+	var prefs map[string]any
+	if _, err := plist.Unmarshal(b, &prefs); err != nil {
+		t.Fatalf("parse the preference: %v", err)
+	}
+	if prefs["VoiceOverTouchEnabled"] != true || prefs["VoiceOverTouchUIEnabled"] != true {
+		t.Fatalf("the reader is not on: %#v", prefs)
+	}
+	// A volume that has booted keeps what its user chose: a file with the key is left as it is.
+	off := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n" +
+		"\t<key>VoiceOverTouchEnabled</key>\n\t<false/>\n</dict>\n</plist>\n")
+	if err := os.WriteFile(path, off, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := firstLaunchVoiceOver(v); err != nil {
+		t.Fatalf("firstLaunchVoiceOver on a booted volume: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(off) {
+		t.Fatalf("a booted volume's preference was rewritten: %q, %v", b, err)
+	}
+}
