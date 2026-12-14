@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v17\n"
+const launchdPruneVersion = "p1-2-v18\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -227,7 +227,6 @@ var launchdDisabledLabels = []string{
 
 	// Widgets / Spotlight / Background indexers.
 	"com.apple.searchd",
-	"com.apple.accessibility.axassetsd",
 	"com.apple.corespotlightservice",
 	"com.apple.spotlight.IndexAgent",
 	"com.apple.siriappintentsd",
@@ -306,6 +305,10 @@ var launchdDisabledLabels = []string{
 //	(VoiceOverTouchEnabled, which fwprep data writes for a Data volume that has not booted): with
 //	this pruned, nothing starts the reader when the preference asks for it. It is a Mach service
 //	started on demand, so nothing runs while no accessibility feature asks for it.
+//	com.apple.accessibility.axassetsd: the accessibility assets daemon. The server above asks it
+//	for the assets a feature runs with (the reader's voices and its UI bundle); pruned, the
+//	server starts and has nothing to start the reader with, and the reader is gone again in the
+//	first second of the first boot. On demand, like the server.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -330,6 +333,7 @@ var launchdReenabledLabels = []string{
 	"com.apple.duetexpertd",
 	"com.apple.mobileassetd",
 	"com.apple.AccessibilityUIServer",
+	"com.apple.accessibility.axassetsd",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -351,8 +355,16 @@ var launchdDisabledAppExtensions = []string{}
 //	CalculatorWidget, BarcodeScannerWidgetExtension, WorldClockWidget and
 //	LauncherControlExtension, three rounds of four, and the Home Screen never gets an entry
 //	(issue #342, a Xiaomi 15 and a Galaxy S23 Ultra with the same twelve traps).
+//	com.apple.AccessibilityUIServer: the reader's server. With VoiceOver on at first launch
+//	SpringBoard asks for it as its first screen comes up, before anything else has run that
+//	could start it on demand; a reader whose server cannot attach is turned off again by the
+//	system, which is the preference flipping back inside the first second of the guest's first
+//	boot. Kept eager, the server is up when the reader is asked for. Nothing else asks for it
+//	while no accessibility feature is on: it costs one resident daemon on a system whose reader
+//	is meant to be on.
 var launchdEagerLabels = map[string]bool{
-	"com.apple.chronod": true,
+	"com.apple.chronod":               true,
+	"com.apple.AccessibilityUIServer": true,
 }
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager

@@ -132,6 +132,16 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root))
 }
 
+// voiceOverMarker asks the guest's own supervisor to assert the reader. idroid-installd runs at
+// every boot (dev.idroid.installd, RunAtLoad), and while this file is there it sets VoiceOver
+// through libAccessibility the way Settings does, watches it for the minutes SpringBoard takes
+// to come up, and puts it back if the system turns it off. A preference written from outside the
+// guest is not enough on its own: cfprefsd owns the domain once the guest runs, and the system
+// turns a reader off again when its accessibility server cannot attach, which is what the first
+// boot showed (on for about a second). The file goes when the reader has held, so a choice made
+// in Settings afterwards is the user's.
+const voiceOverMarker = "mobile/Library/Preferences/.idroid-voiceover"
+
 // firstLaunchVoiceOver turns the reader on for a Data volume that has never booted, and leaves
 // a volume that has as it is. The keys are the AXS preferences the accessibility server reads:
 // VoiceOverTouchEnabled is the feature, VoiceOverTouchUIEnabled its interface, and Settings'
@@ -143,7 +153,11 @@ func firstLaunchVoiceOver(v string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return writePlist(path, map[string]any{"VoiceOverTouchEnabled": true, "VoiceOverTouchUIEnabled": true})
+	if err := writePlist(path, map[string]any{"VoiceOverTouchEnabled": true, "VoiceOverTouchUIEnabled": true}); err != nil {
+		return err
+	}
+	// The guest asserts it from inside as well, and holds it while SpringBoard comes up.
+	return os.WriteFile(filepath.Join(v, voiceOverMarker), []byte("1\n"), 0o644)
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard
