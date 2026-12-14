@@ -26,6 +26,7 @@
 // to end its boot animation. The app removes the file before it boots iOS.
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
+#include <crt_externs.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -504,7 +505,7 @@ static void voiceOverDumpOSLog(NSString* why) {
         " OR process == \"SpringBoard\"",
         NULL};
     pid_t pid = 0;
-    int rc = posix_spawn(&pid, argv[0], &actions, NULL, argv, environ);
+    int rc = posix_spawn(&pid, argv[0], &actions, NULL, argv, *_NSGetEnviron());
     posix_spawn_file_actions_destroy(&actions);
     if (rc == 0) {
       int status = 0, waited = 0;
