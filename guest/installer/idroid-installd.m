@@ -29,6 +29,9 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <notify.h>
@@ -431,6 +434,10 @@ static NSString* const kVoiceOverHeld = @"/private/var/mobile/Library/Preference
 // What this boot saw, a line at a time, for the app's log archive: the preference's value when it
 // changed, each set, and how it ended. iOS's own logging does not reach the archive.
 static NSString* const kVoiceOverTrace = @"/private/var/mobile/Library/Preferences/.idroid-voiceover-trace";
+// iOS's own log, for the reader and the system's accessibility pieces: what the guest's logd
+// keeps, read out with /usr/bin/log. The trace says when the preference changed; this says who
+// changed it and what vot said as it went.
+static NSString* const kVoiceOverOSLog = @"/private/var/mobile/Library/Preferences/.idroid-voiceover-oslog";
 
 static void voiceOverTrace(NSString* line) {
   static NSDate* started;
@@ -474,6 +481,59 @@ static BOOL voiceOverSetEnabled(BOOL on) {
   return setEnabled != NULL || setUI != NULL;
 }
 
+// The guest's log around a flip, appended to kVoiceOverOSLog: /usr/bin/log reads the store the
+// guest's own logd keeps (it runs: logd is among the first programs the guest starts). Bounded to
+// 20 s and one at a time, and on a queue of its own so that answering the flip is not delayed by
+// it. A guest without the tool says so, which is a finding too.
+static void voiceOverDumpOSLog(NSString* why) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    static NSLock* one;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ one = [NSLock new]; });
+    if (![one tryLock]) return;
+    NSString* part = [kVoiceOverOSLog stringByAppendingString:@".part"];
+    [NSFileManager.defaultManager removeItemAtPath:part error:nil];
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 1, part.fileSystemRepresentation,
+                                     O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
+    char* const argv[] = {
+        "/usr/bin/log", "show", "--style", "syslog", "--last", "4m", "--predicate",
+        "process == \"vot\" OR process == \"accessibilityd\" OR process == \"AccessibilityUIServer\""
+        " OR process == \"SpringBoard\"",
+        NULL};
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, argv[0], &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc == 0) {
+      int status = 0, waited = 0;
+      while (waited < 20000 && waitpid(pid, &status, WNOHANG) != pid) {
+        usleep(100 * 1000);
+        waited += 100;
+      }
+      if (waited >= 20000) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+      }
+    }
+    NSData* out = [NSData dataWithContentsOfFile:part];
+    [NSFileManager.defaultManager removeItemAtPath:part error:nil];
+    NSMutableString* text = [NSMutableString string];
+    if (rc == 0) [text appendFormat:@"== %@: /usr/bin/log ran\n", why];
+    else [text appendFormat:@"== %@: /usr/bin/log could not run (%d)\n", why, rc];
+    NSString* lines = out.length ? [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] : nil;
+    [text appendString:lines.length ? lines : @"(nothing)\n"];
+    NSFileManager* fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:kVoiceOverOSLog]) [fm createFileAtPath:kVoiceOverOSLog contents:nil attributes:nil];
+    NSFileHandle* h = [NSFileHandle fileHandleForWritingAtPath:kVoiceOverOSLog];
+    [h seekToEndOfFile];
+    [h writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+    [h closeFile];
+    [one unlock];
+  });
+}
+
 // The guest's first boot: assert the reader, then watch it for the minutes SpringBoard takes to
 // come up, putting it back if the system turns it off. Bounded, and once: the marker goes when the
 // reader has held, so a choice made in Settings afterwards is the user's.
@@ -485,27 +545,41 @@ static void watchVoiceOver(void) {
   }
   voiceOverTrace([NSString stringWithFormat:@"marker there; preference %@", voiceOverEnabled() ? @"on" : @"off"]);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    int asserts = 0, was = -1;
+    // The system turns the reader off whenever it decides to: in one boot at 47 s, at 52 s and
+    // at 86 s, the last of them with no program starting in the guest at all. Every flip is
+    // answered, two seconds apart at the least, for as long as this watch lasts, and the guest's
+    // log is taken at the flip: the trace says when, the log says who and what vot said.
+    int asserts = 0, was = -1, lastSet = -10, turnedOff = 0;
     for (int second = 0; second < 300; second++) {
       int now = voiceOverEnabled() ? 1 : 0;
       if (now != was) {
+        // Counted only after a set: the system turning the reader off again is what says this
+        // boot did not hold on its own.
+        if (!now && asserts > 0) turnedOff++;
         voiceOverTrace([NSString stringWithFormat:@"preference %@", now ? @"on" : @"off"]);
         was = now;
       }
-      if (!now && asserts < 4) {
+      if (!now && asserts < 40 && second - lastSet >= 2) {
         asserts++;
+        lastSet = second;
+        voiceOverDumpOSLog([NSString stringWithFormat:@"off at %ds", second]);
         BOOL ax = voiceOverSetEnabled(YES);
-        NSLog(@"iDroid: VoiceOver was off, set it (%d/4); AX entry point %@, now %@",
+        NSLog(@"iDroid: VoiceOver was off, set it (%d); AX entry point %@, now %@",
               asserts, ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off");
-        voiceOverTrace([NSString stringWithFormat:@"set it (%d/4); AX entry point %@; now %@",
+        voiceOverTrace([NSString stringWithFormat:@"set it (%d); AX entry point %@; now %@",
                         asserts, ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off"]);
       }
       usleep(1000 * 1000);
     }
     BOOL held = voiceOverEnabled();
-    NSLog(@"iDroid: VoiceOver %@ after %d set(s)", held ? @"held" : @"did not hold", asserts);
-    voiceOverTrace([NSString stringWithFormat:@"%@ after %d set(s)", held ? @"held" : @"did not hold", asserts]);
-    if (held) {
+    NSLog(@"iDroid: VoiceOver %@ after %d set(s), turned off %d time(s)", held ? @"held" : @"did not hold",
+          asserts, turnedOff);
+    voiceOverTrace([NSString stringWithFormat:@"%@ after %d set(s), turned off %d time(s)",
+                    held ? @"held" : @"did not hold", asserts, turnedOff]);
+    // The marker stays while the system still turns the reader off: a boot that had to be
+    // answered did not hold on its own, and a person who cannot see the setting is not the one
+    // to ask to set it again. Only a boot the system left alone is done with.
+    if (held && turnedOff == 0) {
       [@"held\n" writeToFile:kVoiceOverHeld atomically:YES encoding:NSUTF8StringEncoding error:nil];
       [NSFileManager.defaultManager removeItemAtPath:kVoiceOverMarker error:nil];
     }

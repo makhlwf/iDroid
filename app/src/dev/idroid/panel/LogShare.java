@@ -34,6 +34,7 @@ final class LogShare {
     /** iOS's side of a boot, in the root: the reader's trace, its preference, the system's log. */
     private static final String[] GUEST = {
         "root/private/var/mobile/Library/Preferences/.idroid-voiceover-trace",
+        "root/private/var/mobile/Library/Preferences/.idroid-voiceover-oslog",
         "root/private/var/mobile/Library/Preferences/com.apple.Accessibility.plist",
         "root/private/var/log/system.log",
     };
