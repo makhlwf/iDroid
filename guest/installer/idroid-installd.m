@@ -417,8 +417,80 @@ static void scan(void) {
   }
 }
 
+// ---- VoiceOver ----
+// The reader's preference, set the way the AssistiveTouch switch below sets its own (runAction
+// 'E'): the AXS keys in com.apple.Accessibility for the mobile user, applied through
+// libAccessibility so the running system takes them, and the Darwin notification the accessibility
+// server listens for. A plist written from outside the guest (fwprep, GuestFiles) is only read
+// once, before the guest's cfprefsd owns the domain; and the system turns the reader off again
+// when its accessibility server cannot attach, which is what the first boot showed: VoiceOver on
+// for about a second.
+static NSString* const kVoiceOverMarker = @"/private/var/mobile/Library/Preferences/.idroid-voiceover";
+// Written when the reader held: the app keeps it as the reader's own state, and stops asserting.
+static NSString* const kVoiceOverHeld = @"/private/var/mobile/Library/Preferences/.idroid-voiceover-held";
+
+static BOOL voiceOverEnabled(void) {
+  Boolean on = false;
+  CFPropertyListRef v = CFPreferencesCopyValue(CFSTR("VoiceOverTouchEnabled"),
+      CFSTR("com.apple.Accessibility"), CFSTR("mobile"), kCFPreferencesAnyHost);
+  if (v) {
+    if (CFGetTypeID(v) == CFBooleanGetTypeID()) on = CFBooleanGetValue((CFBooleanRef)v);
+    CFRelease(v);
+  }
+  return on;
+}
+
+/** Sets the reader, as Settings does; NO when the firmware has no AX entry point (it is set anyway). */
+static BOOL voiceOverSetEnabled(BOOL on) {
+  void* ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY);
+  void (*setEnabled)(Boolean) = ax ? (void (*)(Boolean))dlsym(ax, "_AXSVoiceOverTouchSetEnabled") : NULL;
+  void (*setUI)(Boolean) = ax ? (void (*)(Boolean))dlsym(ax, "_AXSVoiceOverTouchSetUIEnabled") : NULL;
+  CFStringRef domain = CFSTR("com.apple.Accessibility"), user = CFSTR("mobile");
+  for (NSString* key in @[@"VoiceOverTouchEnabled", @"VoiceOverTouchUIEnabled"])
+    CFPreferencesSetValue((__bridge CFStringRef)key, on ? kCFBooleanTrue : kCFBooleanFalse,
+                          domain, user, kCFPreferencesAnyHost);
+  CFPreferencesSynchronize(domain, user, kCFPreferencesAnyHost);
+  if (setEnabled) setEnabled(on);
+  if (setUI) setUI(on);
+  CFStringRef* changed = ax ? (CFStringRef*)dlsym(ax, "kAXSVoiceOverTouchEnabledNotification") : NULL;
+  if (changed && *changed)
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), *changed, NULL, NULL, true);
+  return setEnabled != NULL || setUI != NULL;
+}
+
+// The guest's first boot: assert the reader, then watch it for the minutes SpringBoard takes to
+// come up, putting it back if the system turns it off. Bounded, and once: the marker goes when the
+// reader has held, so a choice made in Settings afterwards is the user's.
+static void watchVoiceOver(void) {
+  if (![NSFileManager.defaultManager fileExistsAtPath:kVoiceOverMarker]) return;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    int asserts = 0;
+    for (int second = 0; second < 300; second++) {
+      if (!voiceOverEnabled() && asserts < 4) {
+        asserts++;
+        BOOL ax = voiceOverSetEnabled(YES);
+        NSLog(@"iDroid: VoiceOver was off, set it (%d/4); AX entry point %@, now %@",
+              asserts, ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off");
+      }
+      usleep(1000 * 1000);
+    }
+    BOOL held = voiceOverEnabled();
+    NSLog(@"iDroid: VoiceOver %@ after %d set(s)", held ? @"held" : @"did not hold", asserts);
+    if (held) {
+      [@"held\n" writeToFile:kVoiceOverHeld atomically:YES encoding:NSUTF8StringEncoding error:nil];
+      [NSFileManager.defaultManager removeItemAtPath:kVoiceOverMarker error:nil];
+    }
+  });
+}
+
 // Only fixed actions and Settings pages are accepted.
 static void runAction(char command) {
+  if (command == 'V') {
+    BOOL ax = voiceOverSetEnabled(YES);
+    NSLog(@"iDroid: VoiceOver set on request; AX entry point %@, now %@",
+          ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off");
+    return;
+  }
   if (command == 'D') { checkNetwork(); return; }
   if (command == 'C' || command == 'N') {
     // SpringBoard presents these in the current interface orientation, without touching the app.
@@ -503,6 +575,7 @@ int main(void) {
   @autoreleasepool {
     watchControls();
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
+    watchVoiceOver();  // the reader, before SpringBoard asks for its first screen
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];

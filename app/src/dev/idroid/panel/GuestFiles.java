@@ -48,7 +48,7 @@ final class GuestFiles {
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         shallowFramebuffer(root);
-        voiceOver(root);
+        voiceOver(c, root);
         timeZone(root, device);
         registry(c, root);
         camera(c, root);
@@ -182,12 +182,37 @@ final class GuestFiles {
      * server reads when the user's session comes up. `fwprep data` writes it into a Data volume it
      * makes, and this into one made before. A file there with the key is left as it is, so a user
      * who turns VoiceOver off keeps it off.
+     *
+     * Beside it goes the marker idroid-installd reads at boot: while it is there the daemon sets the
+     * reader through libAccessibility, as Settings does, and puts it back if the system turns it off
+     * while SpringBoard comes up. A preference written from out here does not survive that on its
+     * own: the first boot with the reader on had it off again within a second. The marker is written
+     * only while the guest's own preference says the reader is on, so a user who turned it off is
+     * never fought.
      */
-    private static void voiceOver(File root) {
-        File f = new File(root, "private/var/mobile/Library/Preferences/com.apple.Accessibility.plist");
+    private static void voiceOver(Context c, File root) {
+        File dir = new File(root, "private/var/mobile/Library/Preferences");
+        File f = new File(dir, "com.apple.Accessibility.plist");
+        File marker = new File(dir, ".idroid-voiceover");
+        File held = new File(dir, ".idroid-voiceover-held");
+        File confirmed = new File(c.getFilesDir(), "voiceover-confirmed");
         String key = "VoiceOverTouchEnabled";
         try {
-            if (f.exists() && new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key)) return;
+            // The guest's daemon says the reader held through a whole boot: from then on its
+            // preference is the user's, and nothing here turns it back on.
+            if (held.exists()) {
+                touch(confirmed);
+                held.delete();
+            }
+            if (f.exists()) {
+                String text = new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1);
+                if (text.contains(key)) {
+                    // Never rewritten here: the guest's own preference file carries its other
+                    // accessibility keys, and the daemon sets this one in place.
+                    if (on(text, key) || !confirmed.exists()) touch(marker);
+                    return;
+                }
+            }
             String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                     + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                     + "<plist version=\"1.0\">\n<dict>\n"
@@ -195,9 +220,28 @@ final class GuestFiles {
                     + "\t<key>VoiceOverTouchUIEnabled</key>\n\t<true/>\n"
                     + "</dict>\n</plist>\n";
             putPlist(f, plist);
+            touch(marker);
         } catch (IOException e) {
             Log.w(TAG, "cannot turn VoiceOver on", e);
         }
+    }
+
+    /** Whether the plist `text` has `key` true: its value is the element between it and the next key. */
+    private static boolean on(String text, String key) {
+        int at = text.indexOf("<key>" + key + "</key>");
+        if (at < 0) return false;
+        int next = text.indexOf("<key>", at + 1);
+        return text.substring(at, next < 0 ? text.length() : next).contains("<true/>");
+    }
+
+    /** The marker, made once: idroid-installd removes it when the reader has held through a boot. */
+    private static void touch(File f) throws IOException {
+        if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
+        if (f.exists()) return;
+        try (OutputStream out = new FileOutputStream(f)) {
+            out.write('1');
+        }
+        f.setReadable(true, false);
     }
 
     /** The plist `body` at `f`: written beside it and renamed over, as copy puts its files. */
