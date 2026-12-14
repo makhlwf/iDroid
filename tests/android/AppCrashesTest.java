@@ -43,6 +43,10 @@ public class AppCrashesTest {
             expect(groups.get(0), "Test", true, "SIGTRAP", 2);
             expect(groups.get(1), "Test", false, "SIGTRAP", 1);
             expect(groups.get(2), "Test", false, "SIGSEGV", 1);
+            // The kernel writes the time of a report on its line (kernel/log.h log_time()).
+            groups = read(file, report(APPS + "Timed.app/Timed", 11)
+                    .replace("fault 0", "fault 0 at 11:02:19.123Z"));
+            expect(groups.get(0), "Timed", false, "SIGSEGV", 1);
             String path = "/System/Applications/Some App.app/Some App";
             groups = read(file, report(path, 4) + report(path, 7) + report(path, 8));
             if (groups.size() != 3) throw new AssertionError();

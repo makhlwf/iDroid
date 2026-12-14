@@ -26,12 +26,12 @@ section "library messages (uncaught exceptions, abort text)"
 grep -aE "^  [A-Za-z0-9_.+-]+'s message: " "$L" | sed -E 's/^  //' | count 20
 
 section "host signal 9 (sender unknown)"
-grep -aE 'ended without notice: host signal 9$' "$L" |
-  sed -E 's/^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: (host signal [0-9]+)$/\1  \2/' | count
+grep -aE 'ended without notice: host signal 9( at .*)?$' "$L" |
+  sed -E 's/^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: (host signal [0-9]+)( at .*)?$/\1  \2/' | count
 
 section "other host signal observations"
-grep -aE 'ended without notice: host signal' "$L" | grep -avE 'host signal 9$' |
-  sed -E 's/^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: (host signal [0-9]+)$/\1  \2/' | count
+grep -aE 'ended without notice: host signal' "$L" | grep -avE 'host signal 9( at .*)?$' |
+  sed -E 's/^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: (host signal [0-9]+)( at .*)?$/\1  \2/' | count
 
 section "faults only reported (os_fault_with_payload)"
 grep -aE '^ikernel: os_fault_with_payload' "$L" | sed -E 's/^ikernel: os_fault_with_payload //' | count 15

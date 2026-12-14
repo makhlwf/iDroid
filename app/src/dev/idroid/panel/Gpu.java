@@ -147,6 +147,7 @@ final class Gpu {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
                             + (small ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
+                    watch(p);
                     List<String> o = options(c, home);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
@@ -271,6 +272,27 @@ final class Gpu {
             Log.w(TAG, "no package info", e);
         }
         return installed + " " + android.os.Build.FINGERPRINT;
+    }
+
+    /**
+     * Says when the host ends, and with what status. Nothing else tells iOS's side that its GPU
+     * is gone (kernel/gpu.cpp says once that the socket refuses every call), and a status is what
+     * separates a kill from a fault: 143 the app's own SIGTERM (a boot ending), 137 a SIGKILL
+     * (Android's, or a person's), 134 an abort, 139 a fault. A boot's gpu-host.log then ends at
+     * the last client, and the window server's own aborts follow it.
+     */
+    private static void watch(final Process p) {
+        Thread t = new Thread(() -> {
+            int status;
+            try {
+                status = p.waitFor();
+            } catch (InterruptedException e) {
+                return;
+            }
+            Log.w(TAG, "the GPU's host ended: status " + status);
+        }, "gpu-host-watch");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**

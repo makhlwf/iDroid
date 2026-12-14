@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 
 #include <cstring>
+#include <ctime>
 
 #include <cstdio>
 #include <cstdlib>
@@ -74,6 +75,19 @@ void vlogf(const char* fmt, va_list ap) {
   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
   ssize_t ignored = write(kLogFd, buf, n);
   (void)ignored;
+}
+
+const char* log_time() {
+  static thread_local char s[16];
+  struct timespec ts;
+  struct tm tm;
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0 || gmtime_r(&ts.tv_sec, &tm) == nullptr) {
+    snprintf(s, sizeof s, "unknown");
+    return s;
+  }
+  snprintf(s, sizeof s, "%02d:%02d:%02d.%03dZ", tm.tm_hour, tm.tm_min, tm.tm_sec,
+           static_cast<int>(ts.tv_nsec / 1000000));
+  return s;
 }
 
 void logf(const char* fmt, ...) {

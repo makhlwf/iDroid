@@ -283,10 +283,20 @@ int take_connection(uint32_t* generation) {
     g_busy.push_back(fd);
     return fd;
   }
+  // One line for a loss, not one for every call: a client that keeps drawing comes back here
+  // every frame, and thousands of lines bury the rest of the log (a report's worth of them).
+  static uint32_t gone_calls;  // g_lock
   int fd = dial();
   if (fd < 0) {
-    logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
+    if (++gone_calls == 1)
+      logf("ikernel: the GPU's host at %s is gone (errno %d) at %s", g_host.c_str(), errno, log_time());
+    else if (gone_calls % 1024 == 0)
+      logf("ikernel: the GPU's host at %s is still gone (errno %d): %u calls", g_host.c_str(), errno, gone_calls);
     return -1;
+  }
+  if (gone_calls) {
+    logf("ikernel: the GPU's host at %s answers again after %u calls at %s", g_host.c_str(), gone_calls, log_time());
+    gone_calls = 0;
   }
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;

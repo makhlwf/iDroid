@@ -36,6 +36,11 @@ inline bool log_on(Log l) { return (g_log_mask & static_cast<uint32_t>(l)) != 0;
 
 void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void vlogf(const char* fmt, va_list ap);
+// The wall clock now, "09:02:19.123Z": UTC, from the host's own clock, which the app's logcat
+// keeps in the device's zone. For the lines whose order against the app's log decides a report
+// (a death, a crash, an abort). A thread's own buffer, so a trap handler's line is not
+// overwritten by another thread's before it is written.
+const char* log_time();
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 }  // namespace idroid

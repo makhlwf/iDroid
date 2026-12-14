@@ -2164,9 +2164,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         const uint64_t k[3] = {a[0], 9, 0};
         return proc::kill(c, k);
       }
-      logf("ikernel: %s (pid %d %s) namespace %llu code %#llx: %s", bsd_name(n), proc::self_pid(), g_exe_path,
-           (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
-           (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
+      logf("ikernel: %s (pid %d %s) namespace %llu code %#llx: %s at %s", bsd_name(n), proc::self_pid(),
+           g_exe_path, (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
+           (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "", log_time());
       log_guest_frames(c.x()[29]);
       log_crash_messages();
       proc::on_exit(6);
