@@ -451,16 +451,25 @@ func TestFirstLaunchVoiceOver(t *testing.T) {
 	if prefs["VoiceOverTouchEnabled"] != true || prefs["VoiceOverTouchUIEnabled"] != true {
 		t.Fatalf("the reader is not on: %#v", prefs)
 	}
+	// The guest's supervisor is asked to hold it while SpringBoard comes up.
+	if _, err := os.Stat(filepath.Join(v, voiceOverMarker)); err != nil {
+		t.Fatalf("no marker for the guest's supervisor: %v", err)
+	}
 	// A volume that has booted keeps what its user chose: a file with the key is left as it is.
 	off := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n" +
 		"\t<key>VoiceOverTouchEnabled</key>\n\t<false/>\n</dict>\n</plist>\n")
 	if err := os.WriteFile(path, off, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	os.Remove(filepath.Join(v, voiceOverMarker))
 	if err := firstLaunchVoiceOver(v); err != nil {
 		t.Fatalf("firstLaunchVoiceOver on a booted volume: %v", err)
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != string(off) {
 		t.Fatalf("a booted volume's preference was rewritten: %q, %v", b, err)
+	}
+	// And nothing asks the supervisor to put back a reader the user turned off.
+	if _, err := os.Stat(filepath.Join(v, voiceOverMarker)); !os.IsNotExist(err) {
+		t.Fatalf("a booted volume was marked for the supervisor: %v", err)
 	}
 }

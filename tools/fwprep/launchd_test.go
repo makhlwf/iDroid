@@ -344,6 +344,21 @@ func TestPruneLaunchdCacheRebuildsZeroedOrMissing(t *testing.T) {
 	}
 }
 
+// The reader's two daemons: the server keeps its eager start, the assets daemon it asks for is no
+// longer pruned, and neither is disabled (a server with no assets loses the reader in a second).
+func TestAccessibilityLabelsAreKept(t *testing.T) {
+	for _, label := range []string{"com.apple.AccessibilityUIServer", "com.apple.accessibility.axassetsd"} {
+		for _, pruned := range launchdDisabledLabels {
+			if pruned == label {
+				t.Errorf("%s is still pruned", label)
+			}
+		}
+	}
+	if !launchdEagerLabels["com.apple.AccessibilityUIServer"] {
+		t.Error("the accessibility server lost its eager start")
+	}
+}
+
 // disableDaemons writes via temp+rename, so a failing update leaves existing overrides intact.
 func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
