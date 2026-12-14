@@ -43,7 +43,7 @@ final class AppCrashes {
             + "/(" + BUNDLE + ")\\.app/(?:PlugIns/(" + BUNDLE + ")\\.appex/)?"
             + "([A-Za-z][A-Za-z0-9_ -]{0,63}) pid [1-9][0-9]{0,9}\\): signal (4|5|7|8|11)"
             + " code -?[0-9]{1,10} pc " + WORD + " lr " + WORD + " sp " + WORD + " fault " + WORD
-            + "(?: at [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)?");
+            + "(?: at [0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z)?");
     private static final Pattern IDENTIFIER = Pattern.compile("0[xX]|[0-9]{7}|[0-9a-fA-F]{12}");
 
     // Linux signals at the point of the report, before trap::guest_crashed maps them to Darwin.
