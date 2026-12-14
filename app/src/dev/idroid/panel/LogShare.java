@@ -31,6 +31,12 @@ final class LogShare {
     private static final int CRASH_REPORTS = 30;
     private static final String[] LOGS = {"ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
+    /** iOS's side of a boot, in the root: the reader's trace, its preference, the system's log. */
+    private static final String[] GUEST = {
+        "root/private/var/mobile/Library/Preferences/.idroid-voiceover-trace",
+        "root/private/var/mobile/Library/Preferences/com.apple.Accessibility.plist",
+        "root/private/var/log/system.log",
+    };
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
     };
@@ -51,6 +57,7 @@ final class LogShare {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
+            for (String p : GUEST) tail(out, "guest/" + new File(p).getName(), new File(home, p), CRASH_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         }

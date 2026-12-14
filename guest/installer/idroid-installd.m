@@ -428,6 +428,22 @@ static void scan(void) {
 static NSString* const kVoiceOverMarker = @"/private/var/mobile/Library/Preferences/.idroid-voiceover";
 // Written when the reader held: the app keeps it as the reader's own state, and stops asserting.
 static NSString* const kVoiceOverHeld = @"/private/var/mobile/Library/Preferences/.idroid-voiceover-held";
+// What this boot saw, a line at a time, for the app's log archive: the preference's value when it
+// changed, each set, and how it ended. iOS's own logging does not reach the archive.
+static NSString* const kVoiceOverTrace = @"/private/var/mobile/Library/Preferences/.idroid-voiceover-trace";
+
+static void voiceOverTrace(NSString* line) {
+  static NSDate* started;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ started = [NSDate date]; });
+  NSString* text = [NSString stringWithFormat:@"%7.1fs %@\n", -[started timeIntervalSinceNow], line];
+  NSFileManager* fm = NSFileManager.defaultManager;
+  if (![fm fileExistsAtPath:kVoiceOverTrace]) [fm createFileAtPath:kVoiceOverTrace contents:nil attributes:nil];
+  NSFileHandle* h = [NSFileHandle fileHandleForWritingAtPath:kVoiceOverTrace];
+  [h seekToEndOfFile];
+  [h writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+  [h closeFile];
+}
 
 static BOOL voiceOverEnabled(void) {
   Boolean on = false;
@@ -462,20 +478,33 @@ static BOOL voiceOverSetEnabled(BOOL on) {
 // come up, putting it back if the system turns it off. Bounded, and once: the marker goes when the
 // reader has held, so a choice made in Settings afterwards is the user's.
 static void watchVoiceOver(void) {
-  if (![NSFileManager.defaultManager fileExistsAtPath:kVoiceOverMarker]) return;
+  [NSFileManager.defaultManager removeItemAtPath:kVoiceOverTrace error:nil];
+  if (![NSFileManager.defaultManager fileExistsAtPath:kVoiceOverMarker]) {
+    voiceOverTrace(@"no marker: nothing to do this boot");
+    return;
+  }
+  voiceOverTrace([NSString stringWithFormat:@"marker there; preference %@", voiceOverEnabled() ? @"on" : @"off"]);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    int asserts = 0;
+    int asserts = 0, was = -1;
     for (int second = 0; second < 300; second++) {
-      if (!voiceOverEnabled() && asserts < 4) {
+      int now = voiceOverEnabled() ? 1 : 0;
+      if (now != was) {
+        voiceOverTrace([NSString stringWithFormat:@"preference %@", now ? @"on" : @"off"]);
+        was = now;
+      }
+      if (!now && asserts < 4) {
         asserts++;
         BOOL ax = voiceOverSetEnabled(YES);
         NSLog(@"iDroid: VoiceOver was off, set it (%d/4); AX entry point %@, now %@",
               asserts, ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off");
+        voiceOverTrace([NSString stringWithFormat:@"set it (%d/4); AX entry point %@; now %@",
+                        asserts, ax ? @"found" : @"missing", voiceOverEnabled() ? @"on" : @"off"]);
       }
       usleep(1000 * 1000);
     }
     BOOL held = voiceOverEnabled();
     NSLog(@"iDroid: VoiceOver %@ after %d set(s)", held ? @"held" : @"did not hold", asserts);
+    voiceOverTrace([NSString stringWithFormat:@"%@ after %d set(s)", held ? @"held" : @"did not hold", asserts]);
     if (held) {
       [@"held\n" writeToFile:kVoiceOverHeld atomically:YES encoding:NSUTF8StringEncoding error:nil];
       [NSFileManager.defaultManager removeItemAtPath:kVoiceOverMarker error:nil];
